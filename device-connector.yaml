@@ -4,9 +4,9 @@ metadata:
   name: mysensors-mqtt
   displayName: "mysensors-mqtt MQTT 设备接入"
   connectorKey: mysensors-mqtt
-  version: "1.0.0"
+  version: "1.1.0"
 spec:
-  image: ghcr.io/thingspanel/thingspanel-connector-mysensors-mqtt:v1.0.0
+  image: ghcr.io/thingspanel/thingspanel-connector-mysensors-mqtt:v1.1.0
   httpPort: 9001
   healthCheckPath: /health
   mqttTopicPrefix: "plugin/mysensors-mqtt/"

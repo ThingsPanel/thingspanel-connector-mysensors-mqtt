@@ -111,21 +111,27 @@ func TestLiveMQTT(t *testing.T) {
 		default:
 		}
 	}).Wait()
-	h.publishTelemetry(ctx)
+	streamCtx, stopStreams := context.WithCancel(ctx)
+	streamDone := make(chan struct{})
+	defer func() { stopStreams(); <-streamDone }()
+	go func() { defer close(streamDone); h.runTelemetry(streamCtx) }()
 	select {
 	case m := <-got:
 		if m[field()] != 24.5 || m["observed_at"] == nil {
 			t.Fatal(m)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(7 * time.Second):
 		t.Fatal("no bound telemetry")
 	}
 	_ = h.OnDeviceDelete(ctx, sdk.DeviceDeleteRequest{DeviceID: "platform-id"})
-	h.publishTelemetry(ctx)
+	select {
+	case <-got:
+	default:
+	}
 	select {
 	case <-got:
 		t.Fatal("published after delete")
-	case <-time.After(150 * time.Millisecond):
+	case <-time.After(2 * time.Second):
 	}
 	if _, e = validScope(map[string]any{"topic_prefix": "unauthorized"}); e == nil {
 		t.Fatal("unapproved topic")
