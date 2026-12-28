@@ -1,0 +1,41 @@
+{
+  "id": "mysensors-mqtt",
+  "version": "1.0.0",
+  "kind": "service",
+  "description": "MySensors telemetry fixture",
+  "image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "image_platform": "linux/amd64",
+  "entrypoint": "/app",
+  "args": [],
+  "env": [
+    "CONNECTOR_SERVICE_IDENTIFIER=mysensors-mqtt",
+    "CONNECTOR_INSTANCE_ID=mysensors-mqtt-1",
+    "THINGSPANEL_BACKEND_URL=http://backend:9999",
+    "TP_MQTT_BROKER=tcp://mosquitto:1883",
+    "MQTT_SOURCE_BROKER=tcp://172.31.219.240:1883",
+    "MQTT_SOURCE_ALLOWED_PREFIXES=authorized",
+    "MYSENSORS_ALLOWED_CHANNELS=authorized/17-2"
+  ],
+  "health": {
+    "port": 9001,
+    "path": "/health"
+  },
+  "platform": {
+    "binding": "none",
+    "service_identifier": "mysensors-mqtt",
+    "http_port": 9001,
+    "service_plugin": {
+      "name": "mysensors-mqtt",
+      "service_type": 2,
+      "description": "MySensors telemetry fixture",
+      "config": {
+        "sub_topic_prefix": "plugin/mysensors-mqtt/",
+        "http_address": "{alias}:{http_port}"
+      }
+    },
+    "network_alias": "mysensors-mqtt"
+  },
+  "identity": {
+    "token_env": "TP_PLUGIN_RUNTIME_TOKEN"
+  }
+}
