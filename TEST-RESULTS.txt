@@ -1,0 +1,1 @@
+Go test ./... PASS (3 top-level), actual loopback MQTT; go vet ./... PASS; static Linux amd64 and arm64 builds PASS. No hardware, platform install or Docker image.

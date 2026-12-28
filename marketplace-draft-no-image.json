@@ -1,0 +1,27 @@
+{
+  "plugin_id": "mysensors-mqtt",
+  "version": "1.0.0",
+  "category": "device",
+  "name": "MySensors MQTT 设备接入",
+  "summary": "通过 MySensors 2.x MQTT 网关接入已授权节点，采集温度、湿度及开关状态。仅新鲜 SET 上报，不发送控制。",
+  "repository_url": "https://github.com/ThingsPanel/thingspanel-connector-mysensors-mqtt",
+  "documentation_url": "https://github.com/ThingsPanel/thingspanel-connector-mysensors-mqtt/blob/main/README.md",
+  "architectures": [
+    "amd64",
+    "arm64"
+  ],
+  "license": "Apache-2.0",
+  "content": {
+    "use_cases": [
+      "自制无线传感器及 MQTT 网关状态采集"
+    ],
+    "prerequisites": [
+      "MySensors 2.x MQTT Gateway 已配置；来源账户和节点通道已获授权。",
+      "运营分别配置 MQTT_SOURCE_BROKER、MQTT_SOURCE_ALLOWED_PREFIXES、MYSENSORS_ALLOWED_CHANNELS。"
+    ],
+    "setup_steps": [
+      "填写 MQTT 账户、允许前缀和温度单位。",
+      "在采样窗口内等待真实新鲜上报，按节点/子设备绑定并核对遥测。"
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+Source staged for independent repository. No new repository, pushed image, resource-center receipt or physical test claimed. Final manifest image intentionally absent; use anonymously verified immutable OCI index only. Netatmo further renewal/real authorization blocker.
