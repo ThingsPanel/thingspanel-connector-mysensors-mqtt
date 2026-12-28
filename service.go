@@ -211,19 +211,22 @@ func collect(ctx context.Context, cfg map[string]any) ([]remoteDevice, error) {
 }
 
 type handler struct {
-	info      sdk.ConnectorInfo
-	mu        sync.RWMutex
-	bound     map[string]map[string]any
-	tokens    map[string]string
-	clients   map[string]mqtt.Client
-	reconcile chan struct{}
+	info           sdk.ConnectorInfo
+	mu             sync.RWMutex
+	bound          map[string]map[string]any
+	tokens         map[string]string
+	clients        map[string]mqtt.Client
+	reconcile      chan struct{}
+	streamWake     chan struct{}
+	generations    map[string]uint64
+	nextGeneration uint64
 }
 
 func newHandler(info sdk.ConnectorInfo) *handler {
-	return &handler{info: info, bound: map[string]map[string]any{}, tokens: map[string]string{}, clients: map[string]mqtt.Client{}, reconcile: make(chan struct{}, 1)}
+	return &handler{info: info, bound: map[string]map[string]any{}, tokens: map[string]string{}, clients: map[string]mqtt.Client{}, reconcile: make(chan struct{}, 1), streamWake: make(chan struct{}, 1), generations: map[string]uint64{}}
 }
 func (h *handler) FormConfig(context.Context) (sdk.FormConfig, error) {
-	return sdk.FormConfig{Schema: map[string]any{"type": "object", "title": sourceKind + " MQTT 接入", "properties": map[string]any{"topic_prefix": map[string]any{"type": "string", "title": "已授权 MQTT 前缀"}, "mqtt_username": map[string]any{"type": "string", "title": "MQTT 用户名"}, "mqtt_password": map[string]any{"type": "string", "title": "MQTT 密码", "inputType": "password"}, "temperature_unit": map[string]any{"type": "string", "enum": []string{"C", "F"}, "title": "Configured gateway temperature scale"}, "sample_seconds": map[string]any{"type": "integer", "minimum": 4, "maximum": 120, "default": 15, "title": "采集窗口秒数"}}, "required": []string{"topic_prefix", "temperature_unit"}}}, nil
+	return sdk.FormConfig{Schema: map[string]any{"type": "object", "title": sourceKind + " MQTT 接入", "properties": map[string]any{"topic_prefix": map[string]any{"type": "string", "title": "已授权 MQTT 前缀"}, "mqtt_username": map[string]any{"type": "string", "title": "MQTT 用户名"}, "mqtt_password": map[string]any{"type": "string", "title": "MQTT 密码", "inputType": "password"}, "temperature_unit": map[string]any{"type": "string", "enum": []string{"C", "F"}, "title": "Configured gateway temperature scale"}, "sample_seconds": map[string]any{"type": "integer", "minimum": 4, "maximum": 120, "default": 15, "title": "发现采集窗口秒数"}, "offline_after_seconds": map[string]any{"type": "integer", "minimum": 30, "maximum": 86400, "default": 300, "title": "无新数据离线超时秒数"}}, "required": []string{"topic_prefix", "temperature_unit"}}}, nil
 }
 func (h *handler) FormConfigFor(ctx context.Context, req sdk.FormConfigRequest) (sdk.FormConfig, error) {
 	if req.FormType == "CFG" {
@@ -295,6 +298,9 @@ func (h *handler) OnDeviceAdd(_ context.Context, r sdk.DeviceAddRequest) error {
 	}
 	h.bound[r.DeviceID] = clone(r.DeviceConfig)
 	h.tokens[r.DeviceID] = r.AccessToken
+	h.nextGeneration++
+	h.generations[r.DeviceID] = h.nextGeneration
+	h.wakeStreams()
 	return nil
 }
 func (h *handler) OnConfigUpdate(_ context.Context, r sdk.ConfigUpdateRequest) error {
@@ -307,6 +313,9 @@ func (h *handler) OnConfigUpdate(_ context.Context, r sdk.ConfigUpdateRequest) e
 		return fmt.Errorf("unknown binding")
 	}
 	h.bound[r.DeviceID] = clone(r.DeviceConfig)
+	h.nextGeneration++
+	h.generations[r.DeviceID] = h.nextGeneration
+	h.wakeStreams()
 	return nil
 }
 func (h *handler) OnDeviceDelete(_ context.Context, r sdk.DeviceDeleteRequest) error {
@@ -314,10 +323,12 @@ func (h *handler) OnDeviceDelete(_ context.Context, r sdk.DeviceDeleteRequest) e
 	defer h.mu.Unlock()
 	delete(h.bound, r.DeviceID)
 	delete(h.tokens, r.DeviceID)
+	delete(h.generations, r.DeviceID)
 	if c := h.clients[r.DeviceID]; c != nil {
 		c.Disconnect(0)
 		delete(h.clients, r.DeviceID)
 	}
+	h.wakeStreams()
 	return nil
 }
 func (h *handler) OnEvent(context.Context, sdk.EventNotification) error {
@@ -339,85 +350,70 @@ func (h *handler) snapshot() (map[string]map[string]any, map[string]string) {
 	return a, b
 }
 func (h *handler) boundIDs() map[string]map[string]any { a, _ := h.snapshot(); return a }
-func (h *handler) runTelemetry(ctx context.Context) {
-	t := time.NewTicker(10 * time.Second)
-	defer t.Stop()
-	defer func() {
-		for id := range h.boundIDs() {
-			_ = h.OnDeviceDelete(context.Background(), sdk.DeviceDeleteRequest{DeviceID: id})
-		}
-	}()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			h.publishTelemetry(ctx)
-		}
+
+func (h *handler) wakeStreams() {
+	select {
+	case h.streamWake <- struct{}{}:
+	default:
 	}
 }
-func (h *handler) publishTelemetry(ctx context.Context) {
-	if h.info.MQTTBroker == "" {
-		return
-	}
-	a, b := h.snapshot()
-	type result struct {
-		d []remoteDevice
-		e error
-	}
-	cache := map[string]result{}
-	for id, cfg := range a {
-		if ctx.Err() != nil {
-			return
-		}
-		key := marshal(map[string]any{"prefix": value(cfg, "topic_prefix"), "user": value(cfg, "mqtt_username"), "password": value(cfg, "mqtt_password"), "sample_seconds": window(cfg).Seconds(), "temperature_unit": value(cfg, "temperature_unit")})
-		r, ok := cache[key]
-		if !ok {
-			if len(cache) >= 32 {
-				continue
-			}
-			r.d, r.e = collect(ctx, cfg)
-			cache[key] = r
-		}
-		var data map[string]any
-		if r.e == nil {
-			for _, d := range r.d {
-				if d.ID == value(cfg, "remote_id") {
-					data = d.Data
-					break
-				}
-			}
-		}
-		h.send(id, b[id], cfg, data)
-	}
-}
-func (h *handler) send(id, token string, cfg, data map[string]any) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.tokens[id] != token || token == "" || !sameConfig(cfg, h.bound[id]) {
-		return
+func (h *handler) runTelemetry(ctx context.Context) { h.runStreams(ctx) }
+func (h *handler) platformClient(id, token string, cfg map[string]any, gen uint64) mqtt.Client {
+	if h.info.MQTTBroker == "" || h.tokens[id] != token || h.generations[id] != gen || token == "" || !sameConfig(cfg, h.bound[id]) || !authorizedIdentity(cfg) {
+		return nil
 	}
 	c := h.clients[id]
 	if c == nil || !c.IsConnected() {
 		if c != nil {
 			c.Disconnect(0)
 		}
-		opts := mqtt.NewClientOptions().AddBroker(h.info.MQTTBroker).SetClientID("svc-" + deviceNumber(id)).SetUsername(token).SetConnectTimeout(3 * time.Second).SetAutoReconnect(false)
-		c = mqtt.NewClient(opts)
+		c = mqtt.NewClient(mqtt.NewClientOptions().AddBroker(h.info.MQTTBroker).SetClientID("svc-" + deviceNumber(id)).SetUsername(token).SetConnectTimeout(3 * time.Second).SetAutoReconnect(false))
 		t := c.Connect()
 		if !t.WaitTimeout(4*time.Second) || t.Error() != nil {
-			return
+			c.Disconnect(0)
+			return nil
 		}
 		h.clients[id] = c
 	}
-	status := "0"
-	if len(data) > 0 {
-		data = clone(data)
-		data["observed_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-		t := c.Publish("devices/telemetry", 1, false, marshal(data))
-		if t.WaitTimeout(3*time.Second) && t.Error() == nil {
-			status = "1"
-		}
+	return c
+}
+func (h *handler) sendFresh(id, token string, cfg, data map[string]any, gen uint64, at time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.platformClient(id, token, cfg, gen)
+	if c == nil {
+		return false
 	}
-	c.Publish("devices/status/"+id, 1, false, status).WaitTimeout(3 * time.Second)
+	data = clone(data)
+	data["observed_at"] = at.UTC().Format(time.RFC3339Nano)
+	t := c.Publish("devices/telemetry", 1, false, marshal(data))
+	if !t.WaitTimeout(3*time.Second) || t.Error() != nil {
+		return false
+	}
+	t = c.Publish("devices/status/"+id, 1, false, "1")
+	return t.WaitTimeout(3*time.Second) && t.Error() == nil
+}
+func (h *handler) sendState(id, token string, cfg map[string]any, status string, gen uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.platformClient(id, token, cfg, gen)
+	if c == nil {
+		return false
+	}
+	t := c.Publish("devices/status/"+id, 1, false, status)
+	return t.WaitTimeout(3*time.Second) && t.Error() == nil
+}
+
+func (h *handler) streamSnapshot() (map[string]map[string]any, map[string]string, map[string]uint64) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	a := map[string]map[string]any{}
+	b := map[string]string{}
+	g := map[string]uint64{}
+	for id, cfg := range h.bound {
+		a[id] = clone(cfg)
+		b[id] = h.tokens[id]
+		g[id] = h.generations[id]
+	}
+	return a, b, g
 }
