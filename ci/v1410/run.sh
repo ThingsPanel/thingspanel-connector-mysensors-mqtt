@@ -88,7 +88,21 @@ for p in [*root.glob('notification-*.pem'),root/'internal.key']:
  assert s.st_uid==0 and stat.S_IMODE(s.st_mode)==0o600,p.name
 PYOWN
 note 'PASS native Linux private file ownership (broker 1883:1883; root-only notification identities)' 
-step pull-official-images docker compose pull
+STAGE=pull-official-images
+note "START $STAGE"
+pull_ok=0
+for attempt in 1 2 3; do
+  if docker compose pull > "$BASE/private/pull-official-images.log" 2>&1; then pull_ok=1;break;fi
+  python3 - "$BASE/private/pull-official-images.log" <<'PY_PULL'
+import pathlib,re,sys
+s=pathlib.Path(sys.argv[1]).read_text(errors='replace')
+for name,p in [('registry-timeout','timeout|deadline exceeded'),('network-unavailable','connection reset|network is unreachable|connection refused|unexpected EOF'),('registry-5xx','502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|500 Internal Server Error'),('registry-rate-limit','toomanyrequests|rate limit|429 Too Many Requests'),('registry-access-denied','unauthorized|denied|authentication required'),('unknown-manifest','manifest unknown|not found'),('no-space','no space left')]:
+ if re.search(p,s,re.I):print('DIAG pull',name)
+PY_PULL
+  sleep $((attempt*10))
+done >> "$E"
+[[ "$pull_ok" == 1 ]]
+note "PASS $STAGE"
 step native-bootstrap python3 config/native/prepare.py --bootstrap
 step start-official-stack docker compose up -d --pull never --wait --wait-timeout 360
 step verify-official-platform python3 config/native/prepare.py --verify

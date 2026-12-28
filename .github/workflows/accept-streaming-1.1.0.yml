@@ -1,4 +1,4 @@
-name: Exact candidate MySensors 1.1.0 stock CE acceptance
+name: Exact candidate MySensors 1.1.0 stock CE acceptance (bounded pull retry)
 on:
   workflow_dispatch:
   push:
